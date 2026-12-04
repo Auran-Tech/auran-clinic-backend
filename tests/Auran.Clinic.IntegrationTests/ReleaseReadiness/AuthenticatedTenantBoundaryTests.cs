@@ -5,6 +5,8 @@ using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
+using Auran.Clinic.Application.Visits;
+using Auran.Clinic.Application.Models;
 using Auran.Clinic.Domain.Entities;
 using Auran.Clinic.Infrastructure.Identity;
 using Auran.Clinic.Infrastructure.Persistence;
@@ -39,9 +41,13 @@ public sealed class AuthenticatedTenantBoundaryTests : IClassFixture<WebApplicat
         var patientA = Guid.NewGuid();
         var patientB = Guid.NewGuid();
         var identityId = Guid.NewGuid().ToString("N");
+        var clinicVisitDate = new DateOnly(2026, 10, 29);
+        var clinicVisitEntryUtc = TimeZoneInfo.ConvertTimeToUtc(
+            clinicVisitDate.ToDateTime(new TimeOnly(0, 30), DateTimeKind.Unspecified),
+            TimeZoneInfo.FindSystemTimeZoneById("Africa/Cairo"));
 
         db.Clinics.AddRange(
-            new Auran.Clinic.Domain.Entities.Clinic { Id = clinicA, Name = "Tenant test A", Code = "T" + clinicA.ToString("N")[..12] },
+            new Auran.Clinic.Domain.Entities.Clinic { Id = clinicA, Name = "Tenant test A", Code = "T" + clinicA.ToString("N")[..12], TimeZoneId = "Africa/Cairo" },
             new Auran.Clinic.Domain.Entities.Clinic { Id = clinicB, Name = "Tenant test B", Code = "T" + clinicB.ToString("N")[..12] });
         db.Set<ApplicationIdentityUser>().Add(new ApplicationIdentityUser
         {
@@ -80,7 +86,7 @@ public sealed class AuthenticatedTenantBoundaryTests : IClassFixture<WebApplicat
         var visitA = Guid.NewGuid();
         var visitB = Guid.NewGuid();
         db.Visits.AddRange(
-            new Visit { Id = visitA, ClinicId = clinicA, PatientId = patientA, DoctorId = userId, EntryAtUtc = DateTime.UtcNow },
+            new Visit { Id = visitA, ClinicId = clinicA, PatientId = patientA, DoctorId = userId, EntryAtUtc = clinicVisitEntryUtc },
             new Visit { Id = visitB, ClinicId = clinicB, PatientId = patientB, DoctorId = doctorB, EntryAtUtc = DateTime.UtcNow });
         var fileA = Guid.NewGuid();
         var fileB = Guid.NewGuid();
@@ -102,6 +108,39 @@ public sealed class AuthenticatedTenantBoundaryTests : IClassFixture<WebApplicat
 
         Assert.Equal(HttpStatusCode.OK, own.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, other.StatusCode);
+
+        var clinicVisitList = await client.GetAsync("/api/visits?page=1&pageSize=10");
+        Assert.Equal(HttpStatusCode.OK, clinicVisitList.StatusCode);
+        var visitList = await clinicVisitList.Content
+            .ReadFromJsonAsync<BaseResponse<VisitListResponse>>();
+        Assert.NotNull(visitList?.Data);
+        Assert.Contains(visitList.Data.Visits.Data, visit => visit.VisitId == visitA);
+        Assert.DoesNotContain(visitList.Data.Visits.Data, visit => visit.VisitId == visitB);
+        Assert.Equal(1, visitList.Data.Visits.Setting.TotalCount);
+
+        var clinicDayVisits = await client.GetFromJsonAsync<BaseResponse<VisitListResponse>>(
+            $"/api/visits?fromDate={clinicVisitDate:yyyy-MM-dd}&toDate={clinicVisitDate:yyyy-MM-dd}");
+        Assert.NotNull(clinicDayVisits?.Data);
+        Assert.Contains(clinicDayVisits.Data.Visits.Data, visit => visit.VisitId == visitA);
+
+        var previousClinicDay = await client.GetFromJsonAsync<BaseResponse<VisitListResponse>>(
+            "/api/visits?toDate=2026-10-28");
+        Assert.NotNull(previousClinicDay?.Data);
+        Assert.DoesNotContain(previousClinicDay.Data.Visits.Data, visit => visit.VisitId == visitA);
+
+        var foreignPatientNumber = "B" + patientB.ToString("N")[..12];
+        var foreignSearch = await client.GetFromJsonAsync<BaseResponse<VisitListResponse>>(
+            $"/api/visits?search={foreignPatientNumber}&sortBy=patientName&descending=false");
+        Assert.NotNull(foreignSearch?.Data);
+        Assert.Empty(foreignSearch.Data.Visits.Data);
+        Assert.Equal(0, foreignSearch.Data.Visits.Setting.TotalCount);
+
+        var visitDoctors = await client
+            .GetFromJsonAsync<BaseResponse<List<VisitDoctorOptionResponse>>>(
+                "/api/visits/list-doctors");
+        Assert.NotNull(visitDoctors?.Data);
+        Assert.Contains(visitDoctors.Data, doctor => doctor.Id == userId);
+        Assert.DoesNotContain(visitDoctors.Data, doctor => doctor.Id == doctorB);
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
             "Bearer", CreateToken(configuration, userId, clinicA, sessionId, "Patient_View"));
@@ -662,6 +701,10 @@ public sealed class AuthenticatedTenantBoundaryTests : IClassFixture<WebApplicat
             "Bearer", CreateToken(configuration, userId, clinicA, sessionId));
         var denied = await client.GetAsync($"/api/visits/history?patientId={patientA}");
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        var listDenied = await client.GetAsync("/api/visits");
+        Assert.Equal(HttpStatusCode.Forbidden, listDenied.StatusCode);
+        var doctorsDenied = await client.GetAsync("/api/visits/list-doctors");
+        Assert.Equal(HttpStatusCode.Forbidden, doctorsDenied.StatusCode);
     }
 
     private static string CreateToken(

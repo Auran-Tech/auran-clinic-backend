@@ -4,6 +4,7 @@ using Auran.Clinic.Application.Abstractions;
 using Auran.Clinic.Application.Reporting;
 using Auran.Clinic.Domain.Enums;
 using Auran.Clinic.Infrastructure.Persistence;
+using Auran.Clinic.Infrastructure.Time;
 using Microsoft.EntityFrameworkCore;
 
 namespace Auran.Clinic.Infrastructure.Reporting;
@@ -220,6 +221,9 @@ public sealed class ReportingService(
     }
 
     public async Task<DashboardSummaryResponse> GetDashboardAsync(
+        DashboardTrendPeriod period,
+        DateOnly? fromDate = null,
+        DateOnly? toDate = null,
         CancellationToken cancellationToken = default)
     {
         var (today, startUtc, endUtc) = await GetLocalDayWindowAsync(cancellationToken);
@@ -232,6 +236,12 @@ public sealed class ReportingService(
         var completedVisitsToday = await dbContext.Visits.AsNoTracking()
             .CountAsync(
                 visit => visit.CompletedAtUtc >= startUtc && visit.CompletedAtUtc < endUtc,
+                cancellationToken);
+        var completedVisitsStartedToday = await dbContext.Visits.AsNoTracking()
+            .CountAsync(
+                visit => visit.EntryAtUtc >= startUtc &&
+                         visit.EntryAtUtc < endUtc &&
+                         visit.CompletedAtUtc != null,
                 cancellationToken);
         var pendingDocumentation = await dbContext.Visits.AsNoTracking()
             .CountAsync(
@@ -251,15 +261,91 @@ public sealed class ReportingService(
                     item.RecommendedDate < today,
                 cancellationToken);
 
+        var timeZone = await GetClinicTimeZoneAsync(cancellationToken);
+        var weekStart = today.AddDays(-6);
+        var currentMonth = new DateOnly(today.Year, today.Month, 1);
+        var trendStart = fromDate ?? (period switch
+        {
+            DashboardTrendPeriod.Month => today.AddDays(-29),
+            DashboardTrendPeriod.Year => currentMonth.AddMonths(-11),
+            _ => weekStart
+        });
+        var trendEnd = toDate ?? today;
+        var trendIsMonthly = fromDate.HasValue
+            ? trendEnd.DayNumber - trendStart.DayNumber > 62
+            : period == DashboardTrendPeriod.Year;
+        var queryStart = trendStart < weekStart ? trendStart : weekStart;
+        var queryStartUtc = ConvertLocalStartToUtc(queryStart, timeZone);
+        var trendEndUtc = ConvertLocalStartToUtc(trendEnd.AddDays(1), timeZone);
+        var queryEndUtc = trendEndUtc > endUtc ? trendEndUtc : endUtc;
+        var dailyCounts = new Dictionary<DateOnly, int>();
+        var monthlyCounts = new Dictionary<DateOnly, int>();
+        var dailyCompletedDocs = new Dictionary<DateOnly, int>();
+        var monthlyCompletedDocs = new Dictionary<DateOnly, int>();
+
+        // Both chart series and the legacy weekly series share one tenant-filtered query.
+        var chartVisits = dbContext.Visits.AsNoTracking()
+            .Where(visit => visit.EntryAtUtc >= queryStartUtc && visit.EntryAtUtc < queryEndUtc)
+            .Select(visit => new { visit.EntryAtUtc, visit.DocumentationStatus })
+            .AsAsyncEnumerable();
+        await foreach (var visit in chartVisits.WithCancellation(cancellationToken))
+        {
+            var localDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(
+                DateTime.SpecifyKind(visit.EntryAtUtc, DateTimeKind.Utc),
+                timeZone));
+            dailyCounts[localDate] = dailyCounts.GetValueOrDefault(localDate) + 1;
+            var month = new DateOnly(localDate.Year, localDate.Month, 1);
+            if (localDate >= trendStart && localDate <= trendEnd)
+                monthlyCounts[month] = monthlyCounts.GetValueOrDefault(month) + 1;
+            if (visit.DocumentationStatus == DocumentationStatus.Completed)
+            {
+                dailyCompletedDocs[localDate] = dailyCompletedDocs.GetValueOrDefault(localDate) + 1;
+                if (localDate >= trendStart && localDate <= trendEnd)
+                    monthlyCompletedDocs[month] = monthlyCompletedDocs.GetValueOrDefault(month) + 1;
+            }
+        }
+
+        var weeklyVisits = Enumerable.Range(0, 7)
+            .Select(offset => weekStart.AddDays(offset))
+            .Select(day => new DashboardDailyVisitsResponse(day, dailyCounts.GetValueOrDefault(day)))
+            .ToList();
+        var trendDays = trendIsMonthly
+            ? Enumerable.Range(0,
+                    (trendEnd.Year - trendStart.Year) * 12 + trendEnd.Month - trendStart.Month + 1)
+                .Select(offset => new DateOnly(trendStart.Year, trendStart.Month, 1).AddMonths(offset))
+                .ToList()
+            : Enumerable.Range(0, trendEnd.DayNumber - trendStart.DayNumber + 1)
+                .Select(offset => trendStart.AddDays(offset))
+                .ToList();
+        var trendVisits = trendDays
+            .Select(day => new DashboardDailyVisitsResponse(
+                day,
+                trendIsMonthly ? monthlyCounts.GetValueOrDefault(day) : dailyCounts.GetValueOrDefault(day)))
+            .ToList();
+        var trendCompletedDocumentation = trendDays
+            .Select(day => new DashboardDailyVisitsResponse(
+                day,
+                trendIsMonthly
+                    ? monthlyCompletedDocs.GetValueOrDefault(day)
+                    : dailyCompletedDocs.GetValueOrDefault(day)))
+            .ToList();
+
         return new DashboardSummaryResponse(
             today,
             totalPatients,
             visitsToday,
             activeQueue,
             completedVisitsToday,
+            completedVisitsStartedToday,
             pendingDocumentation,
             followUpsToday,
-            overdueFollowUps);
+            overdueFollowUps,
+            weeklyVisits,
+            trendVisits,
+            trendCompletedDocumentation,
+            trendStart,
+            trendEnd,
+            trendIsMonthly);
     }
 
     public async Task<VisitReportResponse> GetVisitReportAsync(
@@ -386,37 +472,11 @@ public sealed class ReportingService(
     }
 
     private async Task<TimeZoneInfo> GetClinicTimeZoneAsync(CancellationToken cancellationToken)
-    {
-        if (!currentUserContext.IsAuthenticated || currentUserContext.ClinicId is not Guid clinicId)
-            return TimeZoneInfo.Utc;
-
-        var timeZoneId = await dbContext.Clinics.AsNoTracking()
-            .Where(clinic => clinic.Id == clinicId)
-            .Select(clinic => clinic.TimeZoneId)
-            .SingleOrDefaultAsync(cancellationToken);
-
-        if (string.IsNullOrWhiteSpace(timeZoneId))
-            return TimeZoneInfo.Utc;
-
-        try
-        {
-            return TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
-        }
-        catch (TimeZoneNotFoundException)
-        {
-            return TimeZoneInfo.Utc;
-        }
-        catch (InvalidTimeZoneException)
-        {
-            return TimeZoneInfo.Utc;
-        }
-    }
+        => await ClinicLocalDate.GetTimeZoneAsync(
+            dbContext, currentUserContext, cancellationToken);
 
     private static DateTime ConvertLocalStartToUtc(DateOnly date, TimeZoneInfo timeZone)
-    {
-        var local = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
-        return TimeZoneInfo.ConvertTimeToUtc(local, timeZone);
-    }
+        => ClinicLocalDate.StartUtc(date, timeZone);
 
     private static string Escape(string? value)
     {

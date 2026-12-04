@@ -1,6 +1,7 @@
 using Auran.Clinic.Application.Authorization;
 using Auran.Clinic.Application.Models;
 using Auran.Clinic.Application.Reporting;
+using Auran.Clinic.Application.Settings;
 using Auran.Clinic.Infrastructure.Reporting;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
@@ -15,11 +16,32 @@ namespace Auran.Clinic.Api.Controllers;
 [Produces("application/json")]
 public sealed class ReportingController(
     IReportingService reportingService,
+    IClinicSettingsService clinicSettingsService,
     IValidator<VisitReportQuery> visitReportValidator,
     IValidator<PatientReportQuery> patientReportValidator,
     IValidator<QueueReportQuery> queueReportValidator,
     IValidator<DoctorActivityReportQuery> doctorActivityReportValidator) : ControllerBase
 {
+    [HttpGet("branding")]
+    [Authorize(Policy = PermissionPolicy.Prefix + Permissions.Reports.View)]
+    [SwaggerOperation(
+        Summary = "Get report branding",
+        Description = "Returns the authenticated clinic name and logo used on reports.",
+        OperationId = "Reporting_Branding",
+        Tags = new[] { "Reporting" })]
+    public async Task<IActionResult> Branding(CancellationToken cancellationToken)
+    {
+        var settings = await clinicSettingsService.GetAsync(cancellationToken);
+        if (settings is null)
+            return NotFound(new BaseResponse { Status = false, Error = "clinic_not_found" });
+
+        return Ok(new BaseResponse<ReportBrandingResponse>
+        {
+            Status = true,
+            Data = new ReportBrandingResponse(settings.ClinicName, settings.LogoUrl, settings.TimeZoneId)
+        });
+    }
+
     [HttpGet("doctors")]
     [Authorize(Policy = PermissionPolicy.Prefix + Permissions.Reports.View)]
     [SwaggerOperation(
@@ -188,9 +210,20 @@ public sealed class ReportingController(
         OperationId = "Reporting_Dashboard",
         Tags = new[] { "Reporting" })]
     public async Task<ActionResult<BaseResponse<DashboardSummaryResponse>>> Dashboard(
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [FromQuery] DashboardTrendPeriod period = DashboardTrendPeriod.Week,
+        [FromQuery] DateOnly? fromDate = null,
+        [FromQuery] DateOnly? toDate = null)
     {
-        var data = await reportingService.GetDashboardAsync(cancellationToken);
+        if (!Enum.IsDefined(period) || fromDate.HasValue != toDate.HasValue ||
+            (fromDate.HasValue && (
+                fromDate.Value.Year < 1900 ||
+                toDate!.Value == DateOnly.MaxValue ||
+                fromDate.Value > toDate.Value ||
+                toDate.Value.DayNumber - fromDate.Value.DayNumber > 365)))
+            return BadRequest(new BaseResponse { Status = false, Error = "validation_error" });
+
+        var data = await reportingService.GetDashboardAsync(period, fromDate, toDate, cancellationToken);
         return Ok(new BaseResponse<DashboardSummaryResponse>
         {
             Status = true,

@@ -17,15 +17,19 @@ GitHub Actions runs on pull requests and pushes to `main`:
 
 `Dockerfile` builds and runs the API using official .NET 10 images.
 
-`docker-compose.yml` provides the local infrastructure baseline:
+`docker-compose.yml` provides the local MVP test stack:
 
-- API
+- Frontend (Nginx, localhost port 4173)
+- API (localhost port 5085)
+- One-shot EF migration service
 - SQL Server 2022
 
 Copy `.env.example` to `.env` and set a strong local SQL Server password before running:
 
 ```bash
-docker compose up --build
+docker compose up -d --build
 ```
+
+The frontend checkout must be beside this repository, or `AURAN_FRONTEND_PATH` must point to it. Compose starts SQL Server, applies migrations, then starts the API and frontend. Check `/health/ready` on port 5085 and `/login` on port 4173. The SQL and upload volumes persist across `docker compose down`; `docker compose down -v` deletes their local data.
 
 Do not commit production secrets. Production connection strings, JWT keys, and other secrets must be provided by the deployment platform/environment.

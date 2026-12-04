@@ -2,11 +2,13 @@ using System.Data;
 using Microsoft.Data.SqlClient;
 using Auran.Clinic.Application.Abstractions;
 using Auran.Clinic.Application.Auditing;
+using Auran.Clinic.Application.Authorization;
 using Auran.Clinic.Application.Models;
 using Auran.Clinic.Application.Visits;
 using Auran.Clinic.Domain.Entities;
 using Auran.Clinic.Domain.Enums;
 using Auran.Clinic.Infrastructure.Persistence;
+using Auran.Clinic.Infrastructure.Time;
 using Microsoft.EntityFrameworkCore;
 
 namespace Auran.Clinic.Infrastructure.Visits;
@@ -16,6 +18,152 @@ public sealed class VisitService(
     ICurrentUserContext currentUserContext,
     IAuditService auditService) : IVisitService
 {
+    public async Task<IReadOnlyList<VisitDoctorOptionResponse>> ListVisitDoctorsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        return await (
+                from visit in dbContext.Visits.AsNoTracking()
+                join doctor in dbContext.Users.AsNoTracking()
+                    on visit.DoctorId equals doctor.Id
+                select new { doctor.Id, doctor.FullName })
+            .Distinct()
+            .OrderBy(doctor => doctor.FullName)
+            .ThenBy(doctor => doctor.Id)
+            .Select(doctor => new VisitDoctorOptionResponse(doctor.Id, doctor.FullName))
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<VisitListResponse> ListAsync(
+        VisitListQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        var visits =
+            from visit in dbContext.Visits.AsNoTracking()
+            join patient in dbContext.Patients.AsNoTracking()
+                on visit.PatientId equals patient.Id
+            join doctor in dbContext.Users.AsNoTracking()
+                on visit.DoctorId equals doctor.Id
+            select new
+            {
+                Visit = visit,
+                PatientName = patient.FullName,
+                patient.PatientNumber,
+                DoctorName = doctor.FullName
+            };
+
+        if (!string.IsNullOrWhiteSpace(query.Search))
+        {
+            var search = query.Search.Trim();
+            var isVisitId = Guid.TryParse(search, out var visitId);
+            visits = visits.Where(item =>
+                (isVisitId && item.Visit.Id == visitId) ||
+                item.PatientName.Contains(search) ||
+                item.PatientNumber.Contains(search));
+        }
+
+        if (query.DoctorId.HasValue)
+            visits = visits.Where(item => item.Visit.DoctorId == query.DoctorId.Value);
+        if (query.Status.HasValue)
+            visits = visits.Where(item => item.Visit.Status == query.Status.Value);
+        if (query.DocumentationStatus.HasValue)
+            visits = visits.Where(item =>
+                item.Visit.DocumentationStatus == query.DocumentationStatus.Value);
+        if (query.PendingDocumentationOnly)
+            visits = visits.Where(item =>
+                item.Visit.DocumentationStatus == DocumentationStatus.Draft ||
+                item.Visit.DocumentationStatus == DocumentationStatus.Pending);
+        if (query.FromDate.HasValue || query.ToDate.HasValue)
+        {
+            var timeZone = await ClinicLocalDate.GetTimeZoneAsync(
+                dbContext, currentUserContext, cancellationToken);
+            if (query.FromDate.HasValue)
+            {
+                var fromUtc = ClinicLocalDate.StartUtc(query.FromDate.Value, timeZone);
+                visits = visits.Where(item => item.Visit.EntryAtUtc >= fromUtc);
+            }
+            if (query.ToDate.HasValue)
+            {
+                var toExclusiveUtc = ClinicLocalDate.StartUtc(
+                    query.ToDate.Value.AddDays(1), timeZone);
+                visits = visits.Where(item => item.Visit.EntryAtUtc < toExclusiveUtc);
+            }
+        }
+
+        var totalCount = await visits.CountAsync(cancellationToken);
+
+        var sortBy = query.SortBy.ToLowerInvariant();
+        visits = (sortBy, query.Descending) switch
+        {
+            ("patientname", false) => visits.OrderBy(item => item.PatientName)
+                .ThenBy(item => item.Visit.Id),
+            ("patientname", true) => visits.OrderByDescending(item => item.PatientName)
+                .ThenBy(item => item.Visit.Id),
+            ("doctorname", false) => visits.OrderBy(item => item.DoctorName)
+                .ThenBy(item => item.Visit.Id),
+            ("doctorname", true) => visits.OrderByDescending(item => item.DoctorName)
+                .ThenBy(item => item.Visit.Id),
+            ("status", false) => visits.OrderBy(item => item.Visit.Status)
+                .ThenBy(item => item.Visit.Id),
+            ("status", true) => visits.OrderByDescending(item => item.Visit.Status)
+                .ThenBy(item => item.Visit.Id),
+            (_, false) => visits.OrderBy(item => item.Visit.EntryAtUtc)
+                .ThenBy(item => item.Visit.Id),
+            _ => visits.OrderByDescending(item => item.Visit.EntryAtUtc)
+                .ThenByDescending(item => item.Visit.Id)
+        };
+
+        var items = await visits
+            .Skip((query.Page - 1) * query.PageSize)
+            .Take(query.PageSize)
+            .Select(item => new VisitListItemResponse(
+                item.Visit.Id,
+                item.Visit.PatientId,
+                item.PatientNumber,
+                item.PatientName,
+                item.Visit.DoctorId,
+                item.DoctorName,
+                item.Visit.Status.ToString(),
+                item.Visit.DocumentationStatus.ToString(),
+                item.Visit.EntryAtUtc,
+                item.Visit.CompletedAtUtc,
+                item.Visit.ExitAtUtc))
+            .ToListAsync(cancellationToken);
+
+        var active = await dbContext.Visits.AsNoTracking()
+            .CountAsync(visit => visit.Status == VisitStatus.Open, cancellationToken);
+        var completed = await dbContext.Visits.AsNoTracking()
+            .CountAsync(visit => visit.Status == VisitStatus.Completed, cancellationToken);
+        var pendingDocumentation = await dbContext.Visits.AsNoTracking()
+            .CountAsync(visit =>
+                visit.DocumentationStatus == DocumentationStatus.Draft ||
+                visit.DocumentationStatus == DocumentationStatus.Pending,
+                cancellationToken);
+
+        return new VisitListResponse(new PaginatedResponse<VisitListItemResponse>
+        {
+            Data = items,
+            Setting = new PaginationInfo
+            {
+                TotalCount = totalCount,
+                RowCount = query.PageSize,
+                CurrentPage = query.Page
+            }
+        }, new VisitListSummaryResponse(active, completed, pendingDocumentation));
+    }
+
+    public async Task<IReadOnlyList<VisitDoctorOptionResponse>> ListAvailableDoctorsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        return await dbContext.Users.AsNoTracking()
+            .Where(user => user.IsActive && dbContext.UserRoles.Any(userRole =>
+                userRole.UserId == user.Id && dbContext.Roles.Any(role =>
+                    role.Id == userRole.RoleId && role.Code == SystemRoleCatalog.Doctor)))
+            .OrderBy(user => user.FullName)
+            .ThenBy(user => user.Id)
+            .Select(user => new VisitDoctorOptionResponse(user.Id, user.FullName))
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task<VisitStartResult> StartAsync(
         StartVisitRequest request,
         CancellationToken cancellationToken = default)

@@ -1,14 +1,32 @@
 namespace Auran.Clinic.Application.Reporting;
 
+public enum DashboardTrendPeriod
+{
+    Week,
+    Month,
+    Year
+}
+
 public sealed record DashboardSummaryResponse(
     DateOnly LocalDate,
     int TotalPatients,
     int VisitsToday,
     int ActiveQueue,
     int CompletedVisitsToday,
+    int CompletedVisitsStartedToday,
     int PendingDocumentation,
     int FollowUpsToday,
-    int OverdueFollowUps);
+    int OverdueFollowUps,
+    IReadOnlyList<DashboardDailyVisitsResponse> WeeklyVisits,
+    IReadOnlyList<DashboardDailyVisitsResponse> TrendVisits,
+    IReadOnlyList<DashboardDailyVisitsResponse> TrendCompletedDocumentation,
+    DateOnly TrendFromDate,
+    DateOnly TrendToDate,
+    bool TrendIsMonthly);
+
+public sealed record DashboardDailyVisitsResponse(DateOnly LocalDate, int Count);
+
+public sealed record ReportBrandingResponse(string ClinicName, string? LogoUrl, string? TimeZoneId);
 
 public sealed class VisitReportQuery
 {
