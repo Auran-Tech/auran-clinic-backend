@@ -19,6 +19,9 @@ public sealed class VisitListQueryValidator : AbstractValidator<VisitListQuery>
         RuleFor(query => query.Search).MaximumLength(100);
         RuleFor(query => query.Status).IsInEnum();
         RuleFor(query => query.DocumentationStatus).IsInEnum();
+        RuleFor(query => query).Must(query =>
+                !query.PendingDocumentationOnly || !query.DocumentationStatus.HasValue)
+            .WithMessage("Choose a documentation status or pending documentation, not both.");
         RuleFor(query => query.SortBy).Must(value =>
                 SortFields.Contains(value, StringComparer.OrdinalIgnoreCase))
             .WithMessage("Unsupported visit sort field.");

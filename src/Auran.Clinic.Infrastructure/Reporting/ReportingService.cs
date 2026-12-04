@@ -221,6 +221,9 @@ public sealed class ReportingService(
     }
 
     public async Task<DashboardSummaryResponse> GetDashboardAsync(
+        DashboardTrendPeriod period,
+        DateOnly? fromDate = null,
+        DateOnly? toDate = null,
         CancellationToken cancellationToken = default)
     {
         var (today, startUtc, endUtc) = await GetLocalDayWindowAsync(cancellationToken);
@@ -259,20 +262,73 @@ public sealed class ReportingService(
                 cancellationToken);
 
         var timeZone = await GetClinicTimeZoneAsync(cancellationToken);
-        var weeklyVisits = new List<DashboardDailyVisitsResponse>(7);
-        for (var offset = -6; offset < 0; offset++)
+        var weekStart = today.AddDays(-6);
+        var currentMonth = new DateOnly(today.Year, today.Month, 1);
+        var trendStart = fromDate ?? (period switch
         {
-            var day = today.AddDays(offset);
-            var dayStartUtc = ConvertLocalStartToUtc(day, timeZone);
-            var nextDayStartUtc = ConvertLocalStartToUtc(day.AddDays(1), timeZone);
-            var count = await dbContext.Visits.AsNoTracking()
-                .CountAsync(
-                    visit => visit.EntryAtUtc >= dayStartUtc &&
-                             visit.EntryAtUtc < nextDayStartUtc,
-                    cancellationToken);
-            weeklyVisits.Add(new DashboardDailyVisitsResponse(day, count));
+            DashboardTrendPeriod.Month => today.AddDays(-29),
+            DashboardTrendPeriod.Year => currentMonth.AddMonths(-11),
+            _ => weekStart
+        });
+        var trendEnd = toDate ?? today;
+        var trendIsMonthly = fromDate.HasValue
+            ? trendEnd.DayNumber - trendStart.DayNumber > 62
+            : period == DashboardTrendPeriod.Year;
+        var queryStart = trendStart < weekStart ? trendStart : weekStart;
+        var queryStartUtc = ConvertLocalStartToUtc(queryStart, timeZone);
+        var trendEndUtc = ConvertLocalStartToUtc(trendEnd.AddDays(1), timeZone);
+        var queryEndUtc = trendEndUtc > endUtc ? trendEndUtc : endUtc;
+        var dailyCounts = new Dictionary<DateOnly, int>();
+        var monthlyCounts = new Dictionary<DateOnly, int>();
+        var dailyCompletedDocs = new Dictionary<DateOnly, int>();
+        var monthlyCompletedDocs = new Dictionary<DateOnly, int>();
+
+        // Both chart series and the legacy weekly series share one tenant-filtered query.
+        var chartVisits = dbContext.Visits.AsNoTracking()
+            .Where(visit => visit.EntryAtUtc >= queryStartUtc && visit.EntryAtUtc < queryEndUtc)
+            .Select(visit => new { visit.EntryAtUtc, visit.DocumentationStatus })
+            .AsAsyncEnumerable();
+        await foreach (var visit in chartVisits.WithCancellation(cancellationToken))
+        {
+            var localDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(
+                DateTime.SpecifyKind(visit.EntryAtUtc, DateTimeKind.Utc),
+                timeZone));
+            dailyCounts[localDate] = dailyCounts.GetValueOrDefault(localDate) + 1;
+            var month = new DateOnly(localDate.Year, localDate.Month, 1);
+            if (localDate >= trendStart && localDate <= trendEnd)
+                monthlyCounts[month] = monthlyCounts.GetValueOrDefault(month) + 1;
+            if (visit.DocumentationStatus == DocumentationStatus.Completed)
+            {
+                dailyCompletedDocs[localDate] = dailyCompletedDocs.GetValueOrDefault(localDate) + 1;
+                if (localDate >= trendStart && localDate <= trendEnd)
+                    monthlyCompletedDocs[month] = monthlyCompletedDocs.GetValueOrDefault(month) + 1;
+            }
         }
-        weeklyVisits.Add(new DashboardDailyVisitsResponse(today, visitsToday));
+
+        var weeklyVisits = Enumerable.Range(0, 7)
+            .Select(offset => weekStart.AddDays(offset))
+            .Select(day => new DashboardDailyVisitsResponse(day, dailyCounts.GetValueOrDefault(day)))
+            .ToList();
+        var trendDays = trendIsMonthly
+            ? Enumerable.Range(0,
+                    (trendEnd.Year - trendStart.Year) * 12 + trendEnd.Month - trendStart.Month + 1)
+                .Select(offset => new DateOnly(trendStart.Year, trendStart.Month, 1).AddMonths(offset))
+                .ToList()
+            : Enumerable.Range(0, trendEnd.DayNumber - trendStart.DayNumber + 1)
+                .Select(offset => trendStart.AddDays(offset))
+                .ToList();
+        var trendVisits = trendDays
+            .Select(day => new DashboardDailyVisitsResponse(
+                day,
+                trendIsMonthly ? monthlyCounts.GetValueOrDefault(day) : dailyCounts.GetValueOrDefault(day)))
+            .ToList();
+        var trendCompletedDocumentation = trendDays
+            .Select(day => new DashboardDailyVisitsResponse(
+                day,
+                trendIsMonthly
+                    ? monthlyCompletedDocs.GetValueOrDefault(day)
+                    : dailyCompletedDocs.GetValueOrDefault(day)))
+            .ToList();
 
         return new DashboardSummaryResponse(
             today,
@@ -284,7 +340,12 @@ public sealed class ReportingService(
             pendingDocumentation,
             followUpsToday,
             overdueFollowUps,
-            weeklyVisits);
+            weeklyVisits,
+            trendVisits,
+            trendCompletedDocumentation,
+            trendStart,
+            trendEnd,
+            trendIsMonthly);
     }
 
     public async Task<VisitReportResponse> GetVisitReportAsync(

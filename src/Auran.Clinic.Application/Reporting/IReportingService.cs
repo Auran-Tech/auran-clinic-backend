@@ -23,6 +23,9 @@ public interface IReportingService
         CancellationToken cancellationToken = default);
 
     Task<DashboardSummaryResponse> GetDashboardAsync(
+        DashboardTrendPeriod period,
+        DateOnly? fromDate = null,
+        DateOnly? toDate = null,
         CancellationToken cancellationToken = default);
 
     Task<VisitReportResponse> GetVisitReportAsync(

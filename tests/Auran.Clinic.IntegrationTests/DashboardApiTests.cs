@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -109,7 +110,8 @@ public sealed class DashboardApiTests
             {
                 Id = Guid.NewGuid(), ClinicId = clinicId, PatientId = patientId,
                 DoctorId = userId, EntryAtUtc = LocalTime(today, 0, 10),
-                CompletedAtUtc = LocalTime(today, 0, 15), Status = VisitStatus.Completed
+                CompletedAtUtc = LocalTime(today, 0, 15), Status = VisitStatus.Completed,
+                DocumentationStatus = DocumentationStatus.Completed
             },
             new Visit
             {
@@ -136,6 +138,12 @@ public sealed class DashboardApiTests
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
                 "Bearer", session!.Data!.AccessToken);
 
+            var brandingResponse = await client.GetAsync("/api/reporting/branding");
+            Assert.Equal(HttpStatusCode.OK, brandingResponse.StatusCode);
+            var branding = await brandingResponse.Content
+                .ReadFromJsonAsync<BaseResponse<ReportBrandingResponse>>();
+            Assert.Equal("Dashboard test clinic", branding!.Data!.ClinicName);
+
             var response = await client.GetAsync("/api/reporting/dashboard");
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var result = await response.Content.ReadFromJsonAsync<BaseResponse<DashboardSummaryResponse>>();
@@ -150,6 +158,61 @@ public sealed class DashboardApiTests
             Assert.Equal(1, dashboard.WeeklyVisits[5].Count);
             Assert.Equal(1, dashboard.WeeklyVisits[6].Count);
             Assert.Equal(2, dashboard.WeeklyVisits.Sum(day => day.Count));
+            Assert.Equal(dashboard.WeeklyVisits, dashboard.TrendVisits);
+            Assert.Equal(1, dashboard.TrendCompletedDocumentation.Sum(day => day.Count));
+
+            var monthlyResponse = await client.GetAsync("/api/reporting/dashboard?period=Month");
+            Assert.Equal(HttpStatusCode.OK, monthlyResponse.StatusCode);
+            var monthlyResult = await monthlyResponse.Content
+                .ReadFromJsonAsync<BaseResponse<DashboardSummaryResponse>>();
+            var monthly = Assert.IsType<DashboardSummaryResponse>(monthlyResult!.Data);
+            Assert.Equal(30, monthly.TrendVisits.Count);
+            Assert.Equal(today.AddDays(-29), monthly.TrendVisits[0].LocalDate);
+            Assert.Equal(3, monthly.TrendVisits.Sum(day => day.Count));
+
+            var yearlyResponse = await client.GetAsync("/api/reporting/dashboard?period=Year");
+            Assert.Equal(HttpStatusCode.OK, yearlyResponse.StatusCode);
+            var yearlyResult = await yearlyResponse.Content
+                .ReadFromJsonAsync<BaseResponse<DashboardSummaryResponse>>();
+            var yearly = Assert.IsType<DashboardSummaryResponse>(yearlyResult!.Data);
+            Assert.Equal(12, yearly.TrendVisits.Count);
+            Assert.Equal(new DateOnly(today.Year, today.Month, 1), yearly.TrendVisits[^1].LocalDate);
+            Assert.Equal(3, yearly.TrendVisits.Sum(month => month.Count));
+
+            var day = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var previous = today.AddDays(-1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var customResponse = await client.GetAsync(
+                $"/api/reporting/dashboard?fromDate={day}&toDate={day}");
+            Assert.Equal(HttpStatusCode.OK, customResponse.StatusCode);
+            var customResult = await customResponse.Content
+                .ReadFromJsonAsync<BaseResponse<DashboardSummaryResponse>>();
+            var custom = Assert.IsType<DashboardSummaryResponse>(customResult!.Data);
+            Assert.Single(custom.TrendVisits);
+            Assert.Equal(1, custom.TrendVisits[0].Count);
+            Assert.Equal(1, custom.TrendCompletedDocumentation[0].Count);
+            Assert.False(custom.TrendIsMonthly);
+
+            var previousResponse = await client.GetAsync(
+                $"/api/reporting/dashboard?fromDate={previous}&toDate={previous}");
+            var previousResult = await previousResponse.Content
+                .ReadFromJsonAsync<BaseResponse<DashboardSummaryResponse>>();
+            Assert.Equal(1, previousResult!.Data!.TrendVisits.Sum(point => point.Count));
+            Assert.Equal(0, previousResult.Data.TrendCompletedDocumentation.Sum(point => point.Count));
+
+            var longStart = today.AddDays(-70).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var longResponse = await client.GetAsync(
+                $"/api/reporting/dashboard?fromDate={longStart}&toDate={day}");
+            var longResult = await longResponse.Content
+                .ReadFromJsonAsync<BaseResponse<DashboardSummaryResponse>>();
+            Assert.True(longResult!.Data!.TrendIsMonthly);
+            Assert.Equal(3, longResult.Data.TrendVisits.Sum(point => point.Count));
+
+            var invalidResponse = await client.GetAsync("/api/reporting/dashboard?period=Other");
+            Assert.Equal(HttpStatusCode.BadRequest, invalidResponse.StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync(
+                $"/api/reporting/dashboard?fromDate={day}")).StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync(
+                $"/api/reporting/dashboard?fromDate={day}&toDate={previous}")).StatusCode);
         }
         finally
         {

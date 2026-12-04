@@ -68,6 +68,10 @@ public sealed class VisitService(
         if (query.DocumentationStatus.HasValue)
             visits = visits.Where(item =>
                 item.Visit.DocumentationStatus == query.DocumentationStatus.Value);
+        if (query.PendingDocumentationOnly)
+            visits = visits.Where(item =>
+                item.Visit.DocumentationStatus == DocumentationStatus.Draft ||
+                item.Visit.DocumentationStatus == DocumentationStatus.Pending);
         if (query.FromDate.HasValue || query.ToDate.HasValue)
         {
             var timeZone = await ClinicLocalDate.GetTimeZoneAsync(

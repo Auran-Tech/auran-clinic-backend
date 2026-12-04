@@ -22,7 +22,7 @@ public sealed class VisitsController(
     [Authorize(Policy = PermissionPolicy.Prefix + Permissions.Visits.View)]
     [SwaggerOperation(
         Summary = "List clinic visits",
-        Description = "Returns a tenant-scoped paged visit summary. Filters support patient search, doctor, visit/documentation status and UTC entry range.",
+        Description = "Returns a tenant-scoped paged visit summary. Filters support patient search, doctor, visit/documentation status, pending documentation and clinic-local entry dates.",
         OperationId = "Visits_List",
         Tags = new[] { "Visits" })]
     public async Task<ActionResult<BaseResponse<VisitListResponse>>> List(

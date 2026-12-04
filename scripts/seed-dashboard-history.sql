@@ -124,6 +124,74 @@ BEGIN
     SET @dayOffset -= 1;
 END;
 
+-- Add two completed visits in each of the previous eleven clinic-local months.
+-- These IDs belong only to this synthetic fixture and existing rows are preserved.
+DECLARE @monthOffset int = 1;
+WHILE @monthOffset <= 11
+BEGIN
+    DECLARE @monthDate date = DATEFROMPARTS(
+        YEAR(DATEADD(month, -@monthOffset, @localDate)),
+        MONTH(DATEADD(month, -@monthOffset, @localDate)),
+        15
+    );
+    DECLARE @monthlyItem int = 1;
+
+    WHILE @monthlyItem <= 2
+    BEGIN
+        DECLARE @monthlyPatientId uniqueidentifier;
+        DECLARE @monthlyDoctorId uniqueidentifier;
+        DECLARE @monthlyPatientName nvarchar(256) = CONCAT(
+            'Demo Patient ', 12 + @monthlyItem, ' - History'
+        );
+        DECLARE @monthlyDoctorEmail nvarchar(256) = CONCAT(
+            'demo.doctor.0', @monthlyItem, '@example.invalid'
+        );
+
+        SELECT @monthlyPatientId = Id FROM Patients
+        WHERE ClinicId = @clinicId AND FullName = @monthlyPatientName;
+        SELECT @monthlyDoctorId = Id FROM Users
+        WHERE ClinicId = @clinicId AND Email = @monthlyDoctorEmail;
+
+        IF @monthlyPatientId IS NULL OR @monthlyDoctorId IS NULL
+            THROW 51004, 'Run the API demo seed before adding monthly dashboard history.', 1;
+
+        DECLARE @monthlyVisitId uniqueidentifier = CONVERT(
+            uniqueidentifier,
+            HASHBYTES(
+                'MD5',
+                CONCAT(CONVERT(varchar(36), @clinicId), '|dashboard-month|', @monthOffset, '|', @monthlyItem)
+            )
+        );
+        DECLARE @monthlyEntryUtc datetime2 = DATEADD(
+            minute,
+            @monthlyItem * 15,
+            DATEADD(hour, 9, CONVERT(datetime2, @monthDate))
+        );
+        DECLARE @monthlyCompletedUtc datetime2 = DATEADD(minute, 40, @monthlyEntryUtc);
+
+        IF EXISTS (SELECT 1 FROM Visits WHERE Id = @monthlyVisitId AND ClinicId <> @clinicId)
+            THROW 51005, 'A monthly demo visit identifier collided with another clinic.', 1;
+
+        IF NOT EXISTS (SELECT 1 FROM Visits WHERE Id = @monthlyVisitId)
+        BEGIN
+            INSERT INTO Visits (
+                Id, PatientId, DoctorId, Status, DocumentationStatus,
+                EntryAtUtc, CompletedAtUtc, ExitAtUtc, CreatedDate, ClinicId
+            )
+            VALUES (
+                @monthlyVisitId, @monthlyPatientId, @monthlyDoctorId,
+                'Completed', 'Completed', @monthlyEntryUtc,
+                @monthlyCompletedUtc, @monthlyCompletedUtc, @monthlyEntryUtc, @clinicId
+            );
+            SET @created += 1;
+        END;
+
+        SET @monthlyItem += 1;
+    END;
+
+    SET @monthOffset += 1;
+END;
+
 COMMIT TRANSACTION;
 
 SELECT @created AS CreatedHistoricalVisits,

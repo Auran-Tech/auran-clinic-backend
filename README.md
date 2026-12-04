@@ -6,7 +6,7 @@ The product is designed as one backend codebase serving multiple clinics. Clinic
 
 ## Current Phase
 
-**V1 backend foundation complete and ready for review/testing.**
+**V1 local MVP implementation.** The foundation is present, and the repository also contains clinic APIs for patients, queue/workflow, visits and clinical sessions, medical and dynamic profiles, measurements, clinical orders and attachments, follow-ups, reporting, settings, and audit. The presence of these APIs does not establish production release readiness.
 
 The foundation now includes:
 
@@ -21,7 +21,7 @@ The foundation now includes:
 9. Audit logging for sensitive clinic-user management actions.
 10. Health checks, structured request logging, correlation IDs, Docker development setup, migrations, and CI quality gates.
 
-After foundation review and testing, the next business implementation stage starts with **Patients and duplicate detection**.
+The reporting API includes dashboard trend ranges and report branding. Release readiness remains governed by the checks in `docs/release/V1_RELEASE_GATES.md`.
 
 ## Solution Structure
 
@@ -184,7 +184,7 @@ From this backend directory, with the frontend checkout beside it:
 
 The frontend Nginx image supports an internal `/api` proxy; this local Compose build points the browser directly at `127.0.0.1:5085` for the existing live-stack tests. Host ports are bound to localhost: frontend `4173`, API `5085`, SQL Server `14330`. `docker compose down` stops the stack and retains SQL and uploads; `docker compose down -v` removes both volumes and all test data. Use synthetic data only. This is a local Development setup, not a production deployment.
 
-For a fuller dashboard in a disposable Cairo-timezone clinic, run the frontend's `scripts/seed-local-demo.mjs` with the local clinic administrator credentials, then run `scripts/seed-dashboard-history.ps1 -ConfirmLocal` with the same `AURAN_DEMO_EMAIL` and `AURAN_DEMO_PASSWORD` variables. The second script uses the local Docker SQL container and adds 36 deterministic completed visit fixtures across the previous six clinic-local days. It only updates its own fixture IDs on rerun. These historical rows support dashboard/reporting display; use API-created demo visits for workflow testing.
+For a fuller dashboard in a disposable Cairo-timezone clinic, run the frontend's `scripts/seed-local-demo.mjs` with the local clinic administrator credentials, then run `scripts/seed-dashboard-history.ps1 -ConfirmLocal` with the same `AURAN_DEMO_EMAIL` and `AURAN_DEMO_PASSWORD` variables. The second script uses the local Docker SQL container and adds 58 deterministic completed visit fixtures: 36 across the previous six clinic-local days and two in each of the preceding eleven months. It preserves existing rows and inserts only missing fixture IDs on rerun. These historical rows support dashboard/reporting display; use API-created demo visits for workflow testing.
 
 ### Share the running local MVP with developers
 
@@ -225,7 +225,7 @@ Swagger UI is available in Development mode after the API starts. The machine-re
 
 ## Docker Development Stack
 
-The repository contains a multi-stage `Dockerfile` plus `docker-compose.yml` for the API and SQL Server.
+The repository contains a multi-stage `Dockerfile` plus `docker-compose.yml` for the frontend, API, migration service, and SQL Server.
 
 ```bash
 cp .env.example .env

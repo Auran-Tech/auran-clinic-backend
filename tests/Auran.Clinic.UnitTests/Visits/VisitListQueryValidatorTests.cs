@@ -5,6 +5,22 @@ namespace Auran.Clinic.UnitTests.Visits;
 public sealed class VisitListQueryValidatorTests
 {
     [Fact]
+    public void Pending_documentation_filter_cannot_conflict_with_a_single_status()
+    {
+        var validator = new VisitListQueryValidator();
+
+        Assert.True(validator.Validate(new VisitListQuery
+        {
+            PendingDocumentationOnly = true
+        }).IsValid);
+        Assert.False(validator.Validate(new VisitListQuery
+        {
+            PendingDocumentationOnly = true,
+            DocumentationStatus = Auran.Clinic.Domain.Enums.DocumentationStatus.Pending
+        }).IsValid);
+    }
+
+    [Fact]
     public void Rejects_invalid_pagination_sort_and_date_range()
     {
         var validator = new VisitListQueryValidator();
