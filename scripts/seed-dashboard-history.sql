@@ -192,8 +192,51 @@ BEGIN
     SET @monthOffset += 1;
 END;
 
+-- Refresh only open synthetic demo visits in this confirmed local demo clinic.
+-- Keep the visit and queue arrival times equal so dashboard and Live Queue agree.
+DECLARE @nowUtc datetime2 = SYSUTCDATETIME();
+DECLARE @clinicDayStartUtc datetime2 = CAST(
+    (CAST(@localDate AS datetime2) AT TIME ZONE 'Egypt Standard Time' AT TIME ZONE 'UTC')
+    AS datetime2
+);
+DECLARE @minutesIntoDay int = DATEDIFF(minute, @clinicDayStartUtc, @nowUtc);
+DECLARE @demoQueueTimes TABLE (QueueId uniqueidentifier PRIMARY KEY, VisitId uniqueidentifier, EntryAtUtc datetime2);
+
+INSERT INTO @demoQueueTimes (QueueId, VisitId, EntryAtUtc)
+SELECT queue.Id,
+       queue.VisitId,
+       DATEADD(minute,
+           -CASE
+               WHEN @minutesIntoDay <= 5 THEN 0
+               WHEN 5 + ((ROW_NUMBER() OVER (ORDER BY queue.Id) - 1) % 9) * 5 >= @minutesIntoDay
+                   THEN @minutesIntoDay - 1
+               ELSE 5 + ((ROW_NUMBER() OVER (ORDER BY queue.Id) - 1) % 9) * 5
+           END,
+           @nowUtc)
+FROM QueueEntries AS queue
+JOIN Patients AS patient ON patient.Id = queue.PatientId AND patient.ClinicId = @clinicId
+JOIN Users AS doctor ON doctor.Id = queue.DoctorId AND doctor.ClinicId = @clinicId
+JOIN Visits AS visit ON visit.Id = queue.VisitId AND visit.ClinicId = @clinicId
+WHERE queue.ClinicId = @clinicId
+  AND queue.ExitAtUtc IS NULL
+  AND visit.Status = 'Open'
+  AND visit.EntryAtUtc >= @clinicDayStartUtc
+  AND patient.FullName LIKE N'Demo%'
+  AND doctor.Email LIKE 'demo.doctor.%@example.invalid';
+
+UPDATE queue
+SET EntryAtUtc = planned.EntryAtUtc
+FROM QueueEntries AS queue
+JOIN @demoQueueTimes AS planned ON planned.QueueId = queue.Id;
+
+UPDATE visit
+SET EntryAtUtc = planned.EntryAtUtc
+FROM Visits AS visit
+JOIN @demoQueueTimes AS planned ON planned.VisitId = visit.Id;
+
 COMMIT TRANSACTION;
 
 SELECT @created AS CreatedHistoricalVisits,
-       @updated AS RefreshedHistoricalVisits;
+       @updated AS RefreshedHistoricalVisits,
+       (SELECT COUNT(*) FROM @demoQueueTimes) AS RefreshedDemoQueueWaits;
 GO
