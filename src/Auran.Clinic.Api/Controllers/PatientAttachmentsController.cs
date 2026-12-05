@@ -57,6 +57,7 @@ public sealed class PatientAttachmentsController(
 
     [HttpPost]
     [Authorize(Policy = PermissionPolicy.Prefix + Permissions.Files.Upload)]
+    [RequestSizeLimit(11 * 1024 * 1024)]
     [Consumes("multipart/form-data")]
     [SwaggerOperation(
         Summary = "Upload a patient attachment",
