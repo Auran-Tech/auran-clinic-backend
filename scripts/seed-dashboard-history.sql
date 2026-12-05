@@ -219,10 +219,22 @@ JOIN Users AS doctor ON doctor.Id = queue.DoctorId AND doctor.ClinicId = @clinic
 JOIN Visits AS visit ON visit.Id = queue.VisitId AND visit.ClinicId = @clinicId
 WHERE queue.ClinicId = @clinicId
   AND queue.ExitAtUtc IS NULL
+  AND queue.EntryAtUtc = queue.CreatedDate
   AND visit.Status = 'Open'
   AND visit.EntryAtUtc >= @clinicDayStartUtc
   AND patient.FullName LIKE N'Demo%'
   AND doctor.Email LIKE 'demo.doctor.%@example.invalid';
+
+UPDATE history
+SET ChangedAtUtc = DATEADD(
+    second,
+    DATEDIFF(second, queue.EntryAtUtc, planned.EntryAtUtc),
+    history.ChangedAtUtc
+)
+FROM QueueStatusHistory AS history
+JOIN QueueEntries AS queue ON queue.Id = history.QueueEntryId AND queue.ClinicId = @clinicId
+JOIN @demoQueueTimes AS planned ON planned.QueueId = queue.Id
+WHERE history.ClinicId = @clinicId;
 
 UPDATE queue
 SET EntryAtUtc = planned.EntryAtUtc
